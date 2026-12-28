@@ -26,7 +26,7 @@ jobs:
 
       - name: Clone repository with submodules
         run: |
-          git clone --recursive https://github.com build_dir
+          git clone --recursive https://github.com/thenumbernine/lua-ffi-wasm.git build_dir
 
       - name: Prepare headers and configure LibFFI
         working-directory: ./build_dir
