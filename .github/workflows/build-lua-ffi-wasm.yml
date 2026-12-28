@@ -34,17 +34,19 @@ jobs:
           find . -name "ffitarget.h" -path "*/wasm/*" -exec cp {} include/ \;
           echo '#define FFI_TARGET_HAS_COMPLEX_TYPE' >> include/ffitarget.h
 
-          # 2. 由 ffi.h.in 生成标准的 include/ffi.h
+          # 2. 由 ffi.h.in 生成标准的 include/ffi.h（补全 @FFI_VERSION_NUMBER@ 等所有模板变量）
           FFI_H_IN=$(find . -name "ffi.h.in" | head -n 1)
           if [ -n "$FFI_H_IN" ]; then
             sed -e 's/@VERSION@/3.4.4/g' \
+                -e 's/@FFI_VERSION_STRING@/3.4.4/g' \
+                -e 's/@FFI_VERSION_NUMBER@/30404/g' \
                 -e 's/@TARGET@/WASM32/g' \
                 -e 's/@HAVE_LONG_DOUBLE@/0/g' \
                 -e 's/@FFI_EXEC_TRAMPOLINE_TABLE@/0/g' \
                 "$FFI_H_IN" > include/ffi.h
           fi
 
-          # 3. 检查并生成 wasm32 专用的 include/fficonfig.h（因仓库未自带预生成的 fficonfig.h）
+          # 3. 生成 wasm32 专用的 include/fficonfig.h
           FOUND_CFG=$(find . -name "fficonfig.h" | head -n 1)
           if [ -n "$FOUND_CFG" ]; then
             cp "$FOUND_CFG" include/fficonfig.h
