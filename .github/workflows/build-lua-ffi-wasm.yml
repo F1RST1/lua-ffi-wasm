@@ -17,7 +17,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y autoconf libtool make
+          sudo apt-get install -y make
 
       - name: Setup Emscripten
         uses: mymindstorm/setup-emsdk@v14
@@ -31,7 +31,6 @@ jobs:
       - name: Prepare headers and configure LibFFI
         working-directory: ./build_dir
         run: |
-          # 同时创建 lua5.4（无横杠）与 lua-5.4（有横杠）目录以满足 luaffifb 引用
           mkdir -p lua5.4 lua-5.4 include
           cp lua/lua.h lua/lauxlib.h lua/lualib.h lua/luaconf.h lua5.4/
           cp lua/lua.h lua/lauxlib.h lua/lualib.h lua/luaconf.h lua-5.4/
@@ -41,21 +40,10 @@ jobs:
             sed -i 's/#define FFI_EXEC_STATIC_TRAMP 1/#undef FFI_EXEC_STATIC_TRAMP/g' libffi/src/wasm/fficonfig.h
           fi
 
-      - name: Build minimal Lua + FFI
+      - name: Build minimal Lua + FFI directly with emcc
         working-directory: ./build_dir
         run: |
-          # 1. 编译 libffi 静态库（若存在 autogen.sh 或预先配置）
-          if [ -d libffi ]; then
-            cd libffi
-            if [ -f autogen.sh ]; then ./autogen.sh; fi
-            if [ -f configure ]; then
-              emconfigure ./configure --host=wasm32-unknown-emscripten --disable-shared --enable-static
-              emmake make
-            fi
-            cd ..
-          fi
-
-          # 2. 按仓库补丁替换规则收集 Lua 源码（用 lua-patch/ 替换同名 lua/ 源文件）
+          # 1. 按仓库补丁替换规则收集 Lua 源码（用 lua-patch/ 替换同名 lua/ 源文件）
           LUA_SRCS=""
           for f in lua/*.c; do
             base=$(basename "$f")
@@ -73,16 +61,19 @@ jobs:
             fi
           done
 
-          # 3. 收集 luaffifb 源码与 libffi 产物
+          # 2. 收集 luaffifb 源码（包含 reflect.c）
           FFI_SRCS=$(find luaffifb -maxdepth 2 -name "*.c" | grep -vE 'test\.c$')
-          LIBFFI_A=$(find libffi -name "libffi.a" | head -n 1)
-          if [ -z "$LIBFFI_A" ]; then
-            LIBFFI_SRCS=$(find libffi/src -name "*.c" | grep -E 'prep_cif|types|raw_api|java_raw_api|closures|tramp|wasm')
-          else
-            LIBFFI_SRCS="$LIBFFI_A"
+
+          # 3. 直接收集 libffi 预配置的 wasm 与核心源码（跳过会报错的 autoreconf/autogen.sh）
+          LIBFFI_SRCS="libffi/src/prep_cif.c libffi/src/types.c libffi/src/raw_api.c libffi/src/java_raw_api.c libffi/src/closures.c libffi/src/tramp.c"
+          if [ -f libffi/src/wasm/ffi.c ]; then
+            LIBFFI_SRCS="$LIBFFI_SRCS libffi/src/wasm/ffi.c"
+          fi
+          if [ -f libffi/src/wasm/ffiwasm.S ]; then
+            LIBFFI_SRCS="$LIBFFI_SRCS libffi/src/wasm/ffiwasm.S"
           fi
 
-          # 4. 使用 -Oz 编译精简版 Wasm（剔除 SDL/PNG/JPEG/ZLIB，包含 lua-patch 与 CALL_WITH_LIBFFI 宏）
+          # 4. 使用 -Oz 编译精简版 Wasm
           emcc -Oz -DLUA_COMPAT_5_3 -DCALL_WITH_LIBFFI \
             -I. -I./lua -I./lua5.4 -I./lua-5.4 -I./luaffifb -I./include -I./libffi/include -I./libffi/src/wasm/include -I./libffi/src/wasm \
             $LUA_SRCS $FFI_SRCS $LIBFFI_SRCS \
