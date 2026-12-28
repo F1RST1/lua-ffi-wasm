@@ -1,0 +1,82 @@
+name: Build Lua-FFI-Wasm for Ray
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-lua-ffi-wasm.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf libtool make
+
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: '3.1.56'
+
+      - name: Clone repository with submodules
+        run: |
+          git clone --recursive https://github.com build_dir
+
+      - name: Prepare headers and configure LibFFI
+        working-directory: ./build_dir
+        run: |
+          mkdir -p lua-5.4 include
+          cp lua/lua.h lua/lauxlib.h lua/lualib.h lua/luaconf.h lua-5.4/
+          find . -name "ffitarget.h" -path "*/wasm/*" -exec cp {} include/ \;
+          echo '#define FFI_TARGET_HAS_COMPLEX_TYPE' >> include/ffitarget.h
+          if [ -f libffi/src/wasm/fficonfig.h ]; then
+            sed -i 's/#define FFI_EXEC_STATIC_TRAMP 1/#undef FFI_EXEC_STATIC_TRAMP/g' libffi/src/wasm/fficonfig.h
+          fi
+
+      - name: Compile via Makefile
+        working-directory: ./build_dir
+        run: |
+          make
+
+      - name: Patch JS glue for Tuya MiniApp
+        working-directory: ./build_dir
+        run: |
+          RAW_JS=$(ls *.js | grep -v "interop" | head -n 1)
+          RAW_WASM=$(ls *.wasm | head -n 1)
+
+          cat << 'EOF' > lua_ffi.js
+          const MiniAppWasm = typeof TYWebAssembly !== 'undefined' ? TYWebAssembly : (typeof WXWebAssembly !== 'undefined' ? WXWebAssembly : WebAssembly);
+          const WebAssembly = MiniAppWasm;
+          EOF
+          cat "$RAW_JS" >> lua_ffi.js
+
+          node -e '
+            const fs = require("fs");
+            let code = fs.readFileSync("lua_ffi.js", "utf8");
+            code = code.replace(
+              /function instantiateAsync\([\s\S]*?\n\}/,
+              `function instantiateAsync(binary, binaryFile, imports, callback) {
+                return MiniAppWasm.instantiate("/wasm/lua_ffi.wasm", imports).then(
+                  (res) => { callback(res.instance, res.module); },
+                  (err) => { console.error("MiniApp Wasm load failed:", err); throw err; }
+                );
+              }`
+            );
+            fs.writeFileSync("lua_ffi.js", code);
+          '
+          mv "$RAW_WASM" lua_ffi.wasm
+          ls -lh lua_ffi.js lua_ffi.wasm
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ray-lua-ffi-wasm
+          path: |
+            build_dir/lua_ffi.js
+            build_dir/lua_ffi.wasm
