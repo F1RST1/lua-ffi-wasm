@@ -34,7 +34,7 @@ jobs:
           find . -name "ffitarget.h" -path "*/wasm/*" -exec cp {} include/ \;
           echo '#define FFI_TARGET_HAS_COMPLEX_TYPE' >> include/ffitarget.h
 
-          # 2. 由 ffi.h.in 生成标准的 include/ffi.h（补全 @FFI_VERSION_NUMBER@ 等所有模板变量）
+          # 2. 由 ffi.h.in 生成标准的 include/ffi.h
           FFI_H_IN=$(find . -name "ffi.h.in" | head -n 1)
           if [ -n "$FFI_H_IN" ]; then
             sed -e 's/@VERSION@/3.4.4/g' \
@@ -82,11 +82,11 @@ jobs:
       - name: Build minimal Lua + FFI directly with emcc
         working-directory: ./build_dir
         run: |
-          # 1. 按仓库补丁替换规则收集 Lua 源码
+          # 1. 按仓库补丁替换规则收集 Lua 源码（排除独立的 lua.c / luac.c / onelua.c / ltests.c）
           LUA_SRCS=""
           for f in lua/*.c; do
             base=$(basename "$f")
-            if [ "$base" = "lua.c" ] || [ "$base" = "luac.c" ]; then continue; fi
+            if [ "$base" = "lua.c" ] || [ "$base" = "luac.c" ] || [ "$base" = "onelua.c" ] || [ "$base" = "ltests.c" ]; then continue; fi
             if [ -f "lua-patch/$base" ]; then
               LUA_SRCS="$LUA_SRCS lua-patch/$base"
             else
