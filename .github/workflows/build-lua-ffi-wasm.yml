@@ -1,4 +1,4 @@
-name: Build Lua-FFI-Wasm for Ray
+name: Build Minimal Lua-FFI-Wasm for Ray
 
 on:
   workflow_dispatch:
@@ -31,7 +31,9 @@ jobs:
       - name: Prepare headers and configure LibFFI
         working-directory: ./build_dir
         run: |
-          mkdir -p lua-5.4 include
+          # 同时创建 lua5.4（无横杠）与 lua-5.4（有横杠）目录以满足 luaffifb 引用
+          mkdir -p lua5.4 lua-5.4 include
+          cp lua/lua.h lua/lauxlib.h lua/lualib.h lua/luaconf.h lua5.4/
           cp lua/lua.h lua/lauxlib.h lua/lualib.h lua/luaconf.h lua-5.4/
           find . -name "ffitarget.h" -path "*/wasm/*" -exec cp {} include/ \;
           echo '#define FFI_TARGET_HAS_COMPLEX_TYPE' >> include/ffitarget.h
@@ -39,22 +41,69 @@ jobs:
             sed -i 's/#define FFI_EXEC_STATIC_TRAMP 1/#undef FFI_EXEC_STATIC_TRAMP/g' libffi/src/wasm/fficonfig.h
           fi
 
-      - name: Compile via Makefile
+      - name: Build minimal Lua + FFI
         working-directory: ./build_dir
         run: |
-          make
+          # 1. 编译 libffi 静态库（若存在 autogen.sh 或预先配置）
+          if [ -d libffi ]; then
+            cd libffi
+            if [ -f autogen.sh ]; then ./autogen.sh; fi
+            if [ -f configure ]; then
+              emconfigure ./configure --host=wasm32-unknown-emscripten --disable-shared --enable-static
+              emmake make
+            fi
+            cd ..
+          fi
+
+          # 2. 按仓库补丁替换规则收集 Lua 源码（用 lua-patch/ 替换同名 lua/ 源文件）
+          LUA_SRCS=""
+          for f in lua/*.c; do
+            base=$(basename "$f")
+            if [ "$base" = "lua.c" ] || [ "$base" = "luac.c" ]; then continue; fi
+            if [ -f "lua-patch/$base" ]; then
+              LUA_SRCS="$LUA_SRCS lua-patch/$base"
+            else
+              LUA_SRCS="$LUA_SRCS $f"
+            fi
+          done
+          for f in lua-patch/*.c; do
+            base=$(basename "$f")
+            if [ ! -f "lua/$base" ]; then
+              LUA_SRCS="$LUA_SRCS $f"
+            fi
+          done
+
+          # 3. 收集 luaffifb 源码与 libffi 产物
+          FFI_SRCS=$(find luaffifb -maxdepth 2 -name "*.c" | grep -vE 'test\.c$')
+          LIBFFI_A=$(find libffi -name "libffi.a" | head -n 1)
+          if [ -z "$LIBFFI_A" ]; then
+            LIBFFI_SRCS=$(find libffi/src -name "*.c" | grep -E 'prep_cif|types|raw_api|java_raw_api|closures|tramp|wasm')
+          else
+            LIBFFI_SRCS="$LIBFFI_A"
+          fi
+
+          # 4. 使用 -Oz 编译精简版 Wasm（剔除 SDL/PNG/JPEG/ZLIB，包含 lua-patch 与 CALL_WITH_LIBFFI 宏）
+          emcc -Oz -DLUA_COMPAT_5_3 -DCALL_WITH_LIBFFI \
+            -I. -I./lua -I./lua5.4 -I./lua-5.4 -I./luaffifb -I./include -I./libffi/include -I./libffi/src/wasm/include -I./libffi/src/wasm \
+            $LUA_SRCS $FFI_SRCS $LIBFFI_SRCS \
+            -s WASM=1 \
+            -s MODULARIZE=1 \
+            -s EXPORT_ES6=1 \
+            -s ENVIRONMENT='web' \
+            -s ALLOW_MEMORY_GROWTH=1 \
+            -s FILESYSTEM=0 \
+            -s EXPORTED_FUNCTIONS='["_malloc","_free","_luaL_newstate","_luaL_openlibs","_luaL_loadstring","_lua_pcallk","_lua_tolstring","_lua_settop","_lua_getglobal","_luaopen_ffi"]' \
+            -s EXPORTED_RUNTIME_METHODS='["UTF8ToString","stringToUTF8","lengthBytesUTF8","allocateUTF8"]' \
+            -o lua_ffi_raw.js
 
       - name: Patch JS glue for Tuya MiniApp
         working-directory: ./build_dir
         run: |
-          RAW_JS=$(ls *.js | grep -v "interop" | head -n 1)
-          RAW_WASM=$(ls *.wasm | head -n 1)
-
           cat << 'EOF' > lua_ffi.js
           const MiniAppWasm = typeof TYWebAssembly !== 'undefined' ? TYWebAssembly : (typeof WXWebAssembly !== 'undefined' ? WXWebAssembly : WebAssembly);
           const WebAssembly = MiniAppWasm;
           EOF
-          cat "$RAW_JS" >> lua_ffi.js
+          cat lua_ffi_raw.js >> lua_ffi.js
 
           node -e '
             const fs = require("fs");
@@ -70,7 +119,7 @@ jobs:
             );
             fs.writeFileSync("lua_ffi.js", code);
           '
-          mv "$RAW_WASM" lua_ffi.wasm
+          mv lua_ffi_raw.wasm lua_ffi.wasm
           ls -lh lua_ffi.js lua_ffi.wasm
 
       - name: Upload Artifacts
