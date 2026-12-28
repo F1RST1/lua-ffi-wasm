@@ -14,11 +14,6 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y make
-
       - name: Setup Emscripten
         uses: mymindstorm/setup-emsdk@v14
         with:
@@ -28,22 +23,35 @@ jobs:
         run: |
           git clone --recursive https://github.com/thenumbernine/lua-ffi-wasm.git build_dir
 
-      - name: Prepare headers and configure LibFFI
+      - name: Prepare headers and generate ffi.h from template
         working-directory: ./build_dir
         run: |
           mkdir -p lua5.4 lua-5.4 include
           cp lua/lua.h lua/lauxlib.h lua/lualib.h lua/luaconf.h lua5.4/
           cp lua/lua.h lua/lauxlib.h lua/lualib.h lua/luaconf.h lua-5.4/
+
+          # 1. 拷贝 wasm 架构的 ffitarget.h 与 fficonfig.h
           find . -name "ffitarget.h" -path "*/wasm/*" -exec cp {} include/ \;
+          find . -name "fficonfig.h" -path "*/wasm/*" -exec cp {} include/ \;
           echo '#define FFI_TARGET_HAS_COMPLEX_TYPE' >> include/ffitarget.h
-          if [ -f libffi/src/wasm/fficonfig.h ]; then
-            sed -i 's/#define FFI_EXEC_STATIC_TRAMP 1/#undef FFI_EXEC_STATIC_TRAMP/g' libffi/src/wasm/fficonfig.h
+          if [ -f include/fficonfig.h ]; then
+            sed -i 's/#define FFI_EXEC_STATIC_TRAMP 1/#undef FFI_EXEC_STATIC_TRAMP/g' include/fficonfig.h
+          fi
+
+          # 2. 由 libffi/include/ffi.h.in 生成标准的 include/ffi.h（替换 @VERSION@ 与 @TARGET@ 占位符）
+          FFI_H_IN=$(find . -name "ffi.h.in" | head -n 1)
+          if [ -n "$FFI_H_IN" ]; then
+            sed -e 's/@VERSION@/3.4.4/g' \
+                -e 's/@TARGET@/WASM32/g' \
+                -e 's/@HAVE_LONG_DOUBLE@/0/g' \
+                -e 's/@FFI_EXEC_TRAMPOLINE_TABLE@/0/g' \
+                "$FFI_H_IN" > include/ffi.h
           fi
 
       - name: Build minimal Lua + FFI directly with emcc
         working-directory: ./build_dir
         run: |
-          # 1. 按仓库补丁替换规则收集 Lua 源码（用 lua-patch/ 替换同名 lua/ 源文件）
+          # 1. 按仓库补丁替换规则收集 Lua 源码
           LUA_SRCS=""
           for f in lua/*.c; do
             base=$(basename "$f")
@@ -64,7 +72,7 @@ jobs:
           # 2. 收集 luaffifb 源码（包含 reflect.c）
           FFI_SRCS=$(find luaffifb -maxdepth 2 -name "*.c" | grep -vE 'test\.c$')
 
-          # 3. 直接收集 libffi 预配置的 wasm 与核心源码（跳过会报错的 autoreconf/autogen.sh）
+          # 3. 收集 libffi 预配置的 wasm 与核心源码
           LIBFFI_SRCS="libffi/src/prep_cif.c libffi/src/types.c libffi/src/raw_api.c libffi/src/java_raw_api.c libffi/src/closures.c libffi/src/tramp.c"
           if [ -f libffi/src/wasm/ffi.c ]; then
             LIBFFI_SRCS="$LIBFFI_SRCS libffi/src/wasm/ffi.c"
@@ -75,7 +83,7 @@ jobs:
 
           # 4. 使用 -Oz 编译精简版 Wasm
           emcc -Oz -DLUA_COMPAT_5_3 -DCALL_WITH_LIBFFI \
-            -I. -I./lua -I./lua5.4 -I./lua-5.4 -I./luaffifb -I./include -I./libffi/include -I./libffi/src/wasm/include -I./libffi/src/wasm \
+            -I./include -I. -I./lua -I./lua5.4 -I./lua-5.4 -I./luaffifb -I./libffi/include -I./libffi/src/wasm/include -I./libffi/src/wasm \
             $LUA_SRCS $FFI_SRCS $LIBFFI_SRCS \
             -s WASM=1 \
             -s MODULARIZE=1 \
