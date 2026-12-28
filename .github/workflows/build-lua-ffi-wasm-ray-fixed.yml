@@ -94,36 +94,24 @@ jobs:
             -s WASM=1 \
             -s MODULARIZE=1 \
             -s EXPORT_ES6=1 \
+            -s USE_ES6_IMPORT_META=0 \
             -s ENVIRONMENT='web' \
             -s ALLOW_MEMORY_GROWTH=1 \
             -s FILESYSTEM=0 \
-            -s EXPORTED_FUNCTIONS='["_malloc","_free","_luaL_newstate","_luaL_openlibs","_luaL_loadstring","_lua_pcallk","_lua_tolstring","_lua_settop","_lua_getglobal","_luaopen_ffi"]' \
+            -s EXPORTED_FUNCTIONS='["_malloc","_free","_luaL_newstate","_lua_close","_luaL_openlibs","_luaL_loadstring","_lua_pcallk","_lua_tolstring","_lua_settop","_lua_getglobal","_luaopen_ffi"]' \
             -s EXPORTED_RUNTIME_METHODS='["UTF8ToString","stringToUTF8","lengthBytesUTF8","allocateUTF8"]' \
             -o lua_ffi_raw.js
 
-      - name: Patch JS glue for Tuya MiniApp
+      - name: Prepend MiniApp WebAssembly shim safely
         working-directory: ./build_dir
         run: |
           cat << 'EOF' > lua_ffi.js
-          const MiniAppWasm = typeof TYWebAssembly !== 'undefined' ? TYWebAssembly : (typeof WXWebAssembly !== 'undefined' ? WXWebAssembly : WebAssembly);
-          const WebAssembly = MiniAppWasm;
+          const MiniAppWasm = typeof TYWebAssembly !== 'undefined'
+            ? TYWebAssembly
+            : (typeof WXWebAssembly !== 'undefined' ? WXWebAssembly : globalThis.WebAssembly);
+          var WebAssembly = MiniAppWasm;
           EOF
           cat lua_ffi_raw.js >> lua_ffi.js
-
-          node -e '
-            const fs = require("fs");
-            let code = fs.readFileSync("lua_ffi.js", "utf8");
-            code = code.replace(
-              /function instantiateAsync\([\s\S]*?\n\}/,
-              `function instantiateAsync(binary, binaryFile, imports, callback) {
-                return MiniAppWasm.instantiate("/wasm/lua_ffi.wasm", imports).then(
-                  (res) => { callback(res.instance, res.module); },
-                  (err) => { console.error("MiniApp Wasm load failed:", err); throw err; }
-                );
-              }`
-            );
-            fs.writeFileSync("lua_ffi.js", code);
-          '
           mv lua_ffi_raw.wasm lua_ffi.wasm
           ls -lh lua_ffi.js lua_ffi.wasm
 
