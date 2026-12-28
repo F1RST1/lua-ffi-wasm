@@ -23,22 +23,18 @@ jobs:
         run: |
           git clone --recursive https://github.com/thenumbernine/lua-ffi-wasm.git build_dir
 
-      - name: Prepare headers and generate ffi.h from template
+      - name: Prepare headers and generate ffi.h & fficonfig.h
         working-directory: ./build_dir
         run: |
           mkdir -p lua5.4 lua-5.4 include
           cp lua/lua.h lua/lauxlib.h lua/lualib.h lua/luaconf.h lua5.4/
           cp lua/lua.h lua/lauxlib.h lua/lualib.h lua/luaconf.h lua-5.4/
 
-          # 1. 拷贝 wasm 架构的 ffitarget.h 与 fficonfig.h
+          # 1. 拷贝 wasm 架构的 ffitarget.h
           find . -name "ffitarget.h" -path "*/wasm/*" -exec cp {} include/ \;
-          find . -name "fficonfig.h" -path "*/wasm/*" -exec cp {} include/ \;
           echo '#define FFI_TARGET_HAS_COMPLEX_TYPE' >> include/ffitarget.h
-          if [ -f include/fficonfig.h ]; then
-            sed -i 's/#define FFI_EXEC_STATIC_TRAMP 1/#undef FFI_EXEC_STATIC_TRAMP/g' include/fficonfig.h
-          fi
 
-          # 2. 由 libffi/include/ffi.h.in 生成标准的 include/ffi.h（替换 @VERSION@ 与 @TARGET@ 占位符）
+          # 2. 由 ffi.h.in 生成标准的 include/ffi.h
           FFI_H_IN=$(find . -name "ffi.h.in" | head -n 1)
           if [ -n "$FFI_H_IN" ]; then
             sed -e 's/@VERSION@/3.4.4/g' \
@@ -47,6 +43,39 @@ jobs:
                 -e 's/@FFI_EXEC_TRAMPOLINE_TABLE@/0/g' \
                 "$FFI_H_IN" > include/ffi.h
           fi
+
+          # 3. 检查并生成 wasm32 专用的 include/fficonfig.h（因仓库未自带预生成的 fficonfig.h）
+          FOUND_CFG=$(find . -name "fficonfig.h" | head -n 1)
+          if [ -n "$FOUND_CFG" ]; then
+            cp "$FOUND_CFG" include/fficonfig.h
+          else
+            cat << 'EOF' > include/fficonfig.h
+          #ifndef FFICONFIG_H
+          #define FFICONFIG_H
+          #define STDC_HEADERS 1
+          #define HAVE_ALLOCA 1
+          #define HAVE_ALLOCA_H 1
+          #define HAVE_INTTYPES_H 1
+          #define HAVE_MEMCPY 1
+          #define HAVE_MEMORY_H 1
+          #define HAVE_STDINT_H 1
+          #define HAVE_STDLIB_H 1
+          #define HAVE_STRINGS_H 1
+          #define HAVE_STRING_H 1
+          #define HAVE_SYS_STAT_H 1
+          #define HAVE_SYS_TYPES_H 1
+          #define HAVE_UNISTD_H 1
+          #define SIZEOF_DOUBLE 8
+          #define SIZEOF_LONG_DOUBLE 16
+          #define SIZEOF_SIZE_T 4
+          #define FFI_CLOSURES 1
+          #define FFI_GO_CLOSURES 1
+          #define FFI_NO_RAW_API 0
+          #define EH_FRAME_FLAGS "aw"
+          #endif
+          EOF
+          fi
+          sed -i 's/#define FFI_EXEC_STATIC_TRAMP 1/#undef FFI_EXEC_STATIC_TRAMP/g' include/fficonfig.h
 
       - name: Build minimal Lua + FFI directly with emcc
         working-directory: ./build_dir
