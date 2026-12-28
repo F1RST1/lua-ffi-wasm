@@ -20,7 +20,7 @@ jobs:
           version: '3.1.56'
 
       - name: Install autotools (needed by libffi's autoreconf)
-        run: sudo apt-get update && sudo apt-get install -y autoconf automake libtool libtool-bin
+        run: sudo apt-get update && sudo apt-get install -y autoconf automake libtool libtool-bin libltdl-dev
 
       - name: Clone repository with submodules
         run: |
