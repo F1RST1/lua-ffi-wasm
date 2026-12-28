@@ -61,6 +61,12 @@ jobs:
           grep -q FFI_TARGET_HAS_COMPLEX_TYPE include/ffitarget.h
           ! grep -q '#define FFI_EXEC_STATIC_TRAMP 1' fficonfig.h
 
+      - name: Prepare lua5.4/ header alias (luaffifb expects "lua5.4/lua.h")
+        working-directory: ./build_dir
+        run: |
+          mkdir -p lua5.4
+          cp lua/lua.h lua/lauxlib.h lua/lualib.h lua/luaconf.h lua5.4/
+
       - name: Build minimal Lua + FFI directly with emcc
         working-directory: ./build_dir
         run: |
@@ -82,7 +88,7 @@ jobs:
             libffi/src/wasm/ffi.c"
 
           emcc -Oz -DLUA_COMPAT_5_3 -DCALL_WITH_LIBFFI \
-            -I./lua -I./luaffifb \
+            -I. -I./lua -I./lua5.4 -I./luaffifb \
             -I./libffi/src/wasm/include -I./libffi/src/wasm -I./libffi/include \
             $LUA_SRCS $FFI_SRCS $LIBFFI_SRCS \
             -s WASM=1 \
